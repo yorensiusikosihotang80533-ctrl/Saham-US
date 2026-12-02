@@ -1,0 +1,38 @@
+name: Analisa harian US
+
+on:
+  schedule:
+    # Bursa US tutup 20.00-21.00 UTC (tergantung DST). Jalan jam 23.00 UTC biar data Yahoo sudah final.
+    - cron: "0 23 * * 1-5"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: analisa-harian
+  cancel-in-progress: false
+
+jobs:
+  analisa:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Pasang library
+        run: pip install yfinance pandas numpy plotly
+      - name: Jalankan analisa
+        run: python analisa.py
+      - name: Simpan hasil
+        if: always()
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch origin main
+          git reset origin/main
+          git add docs
+          git diff --cached --quiet || git commit -m "Update harian"
+          git push origin HEAD:main
