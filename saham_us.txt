@@ -1,0 +1,8 @@
+# Saham US populer. Edit bebas: pisahkan dengan koma, spasi, atau baris baru. Pakai kode Yahoo Finance (BRK-B, bukan BRK.B).
+AAPL, MSFT, NVDA, GOOGL, AMZN, META, TSLA, AVGO, NFLX, AMD
+ORCL, ADBE, CRM, INTC, QCOM, MU, PLTR, UBER, TSM, IBM
+PANW, CRWD, FTNT, ZS, NET
+JPM, BAC, WFC, GS, V, MA, BRK-B, PYPL, COIN
+LLY, UNH, JNJ, PFE, MRK, ABBV
+WMT, COST, KO, PEP, MCD, NKE, DIS, HD, SBUX
+XOM, CVX, BA, CAT, GE, T, VZ
