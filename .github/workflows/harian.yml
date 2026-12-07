@@ -26,6 +26,15 @@ jobs:
         run: pip install yfinance pandas numpy plotly
       - name: Jalankan analisa
         run: python analisa.py
+      - name: Catat rekam jejak
+        if: always()
+        run: python rekam.py
+      - name: Cari pola jam-jaman
+        if: always()
+        run: python pola.py
+      - name: Cari aktivitas tak biasa
+        if: always()
+        run: python aktivitas.py
       - name: Simpan hasil
         if: always()
         run: |
