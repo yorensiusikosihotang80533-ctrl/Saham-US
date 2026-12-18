@@ -6,3 +6,10 @@ JPM, BAC, WFC, GS, V, MA, BRK-B, PYPL, COIN
 LLY, UNH, JNJ, PFE, MRK, ABBV
 WMT, COST, KO, PEP, MCD, NKE, DIS, HD, SBUX
 XOM, CVX, BA, CAT, GE, T, VZ
+
+# Saham murah, harga di bawah 15 dolar waktu ditambahin (Des 2026). Ditandai Spekulatif di halaman selama harganya di bawah 15 dolar.
+BYND, FCEL, PLUG, OPEN, BBAI, SOUN                 # makanan nabati, hidrogen & fuel cell, properti online, AI
+NIO, LCID, RIVN, F, ACHR, JOBY                     # mobil listrik & taksi terbang
+SOFI, AAL, LYFT, GRAB, SNAP, HIMS, PTON, AMC, LUMN, BB, NOK   # konsumen, teknologi, telko
+RIG, MARA, CLSK, WULF, QBTS, RGTI                  # minyak lepas pantai, bitcoin mining, komputer kuantum
+VALE, ITUB, ABEV                                   # Brasil (ADR)

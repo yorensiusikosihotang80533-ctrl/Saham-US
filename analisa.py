@@ -22,6 +22,16 @@ BIAYA = 0.002        # perkiraan fee + selisih harga tiap transaksi (0,2%)
 STOP_ATR = 2         # cadangan kalau area demand gak ketemu: stop = harga - 2x gerak harian
 TARGET_ATR = 3       # cadangan kalau area supply gak ketemu: target = harga + 3x gerak harian
 VOLUME_RAMAI = 1.5   # volume disebut ramai kalau 1,5x rata-rata 20 hari
+VAL_MURAH = 0.75     # valuasi di bawah 0,75x median pembanding = murah (catatan aja, gak ngubah skor)
+VAL_MAHAL = 1.33     # valuasi di atas 1,33x median pembanding = mahal
+VAL_MIN_PEMBANDING = 4   # kalau pembanding sekelompok kurang dari ini, dibanding ke semua saham di daftar
+VAL_ANALIS_MIN = 3   # target analis baru dipakai kalau minimal 3 analis
+VAL_ANALIS_SELISIH = 0.15  # target analis 15 poin % di atas rata-rata daftar = murah, 15 poin di bawahnya = mahal
+VAL_ANALIS_BASI = 1.0    # target analis lebih dari +100% dari harga dianggap basi, gak dipakai
+VAL_PER_MIN = 3      # PER di bawah ini biasanya karena laba sekali dapat, jadi pakai P/S
+PS_MAKS = 100        # P/S di atas ini dianggap data rusak
+MATA_UANG = "USD"    # laporan keuangan dalam mata uang lain = P/S dan PBV dari Yahoo gak bisa dipercaya
+SPEK_HARGA = 15      # harga di bawah ini (dolar) ditandai Spekulatif
 # =============================================================
 
 LABEL = ["🟢 Layak beli", "🟡 Pantau / cicil", "⚪ Tunggu", "🔴 Hindari dulu", "⚫ Kurang likuid"]
@@ -80,7 +90,9 @@ def ambil_fundamental(kode):
     f = {"nama": info.get("shortName"), "sektor": info.get("sector"),
          "PER": angka("trailingPE"), "PBV": angka("priceToBook"),
          "ROE": angka("returnOnEquity"), "DER": angka("debtToEquity"),
-         "Dividen": None, "Growth": angka("earningsGrowth")}
+         "Dividen": None, "Growth": angka("earningsGrowth"),
+         "PS": angka("priceToSalesTrailing12Months"), "Target": angka("targetMeanPrice"),
+         "Analis": angka("numberOfAnalystOpinions"), "Laporan": info.get("financialCurrency")}
     lama = SIMPANAN_FUN.get(kode, {})
     for k in f:
         if f[k] is None and lama.get(k) is not None:
@@ -89,6 +101,8 @@ def ambil_fundamental(kode):
         f["PBV"] = None
     if f["PER"] is not None and abs(f["PER"]) > 1000:
         f["PER"] = None
+    if f["PS"] is not None and (f["PS"] <= 0 or f["PS"] > PS_MAKS):
+        f["PS"] = None
     SIMPANAN_FUN[kode] = dict(f)
     f["nama"] = f["nama"] or kode
     f["sektor"] = f["sektor"] or "Lainnya"
@@ -326,6 +340,90 @@ def skor_fundamental(f):
         s.append(tangga(-f["Growth"], [(-0.15, 100), (-0.05, 70), (0, 50)], 20))
     return float(np.mean(s)) if len(s) >= 3 else None
 
+# ---------- VALUASI (catatan aja, gak ngubah skor) ----------
+TEKS_VALUASI = {"murah": "🟢 Murah", "wajar": "⚪ Wajar", "mahal": "🔴 Mahal", "campur": "🟡 Campur",
+                "": "➖ Belum bisa dinilai"}
+
+def kelipatan(f):
+    """Rasio valuasi satu saham: PER (cuma kalau labanya positif dan masuk akal), P/S, PBV."""
+    m = {}
+    if f.get("PER") is not None and f["PER"] >= VAL_PER_MIN:
+        m["PER"] = f["PER"]
+    if f.get("Laporan") and f["Laporan"] != MATA_UANG:
+        return m
+    if f.get("PS") is not None:
+        m["P/S"] = f["PS"]
+    if f.get("PBV") is not None:
+        m["PBV"] = f["PBV"]
+    return m
+
+def naik_analis(d):
+    """Jarak harga ke target rata-rata analis, None kalau analisnya kurang atau targetnya basi."""
+    t, n = d["f"].get("Target"), d["f"].get("Analis")
+    if not (t and n and n >= VAL_ANALIS_MIN):
+        return None
+    naik = t / d["harga"] - 1
+    return naik if naik <= VAL_ANALIS_BASI else None
+
+def nilai_valuasi(hasil, grup, nama_grup):
+    """Isi d["val"] tiap saham: murah / wajar / mahal / campur, plus alasannya.
+    grup(d) = kunci pembanding, nama_grup(d) = namanya buat ditampilin."""
+    for d in hasil:
+        d["_kl"] = kelipatan(d["f"])
+    semua_naik = [x for x in (naik_analis(d) for d in hasil) if x is not None]
+    rata_naik = float(np.median(semua_naik)) if len(semua_naik) >= VAL_MIN_PEMBANDING else None
+    def pembanding(d, metrik):
+        teman = [x["_kl"][metrik] for x in hasil if x is not d and grup(x) == grup(d) and metrik in x["_kl"]]
+        asal = nama_grup(d)
+        if len(teman) < VAL_MIN_PEMBANDING:
+            teman = [x["_kl"][metrik] for x in hasil if x is not d and metrik in x["_kl"]]
+            asal = "semua saham di daftar"
+        if len(teman) < VAL_MIN_PEMBANDING:
+            return None, None
+        return float(np.median(teman)), asal
+    for d in hasil:
+        f, alasan, rasio = d["f"], [], []
+        # PER kalau labanya positif, P/S kalau belum. PBV selalu ikut kalau ada.
+        dipakai = {k: v for k, v in d["_kl"].items() if k != "P/S" or "PER" not in d["_kl"]}
+        for metrik, v in dipakai.items():
+            med, asal = pembanding(d, metrik)
+            if not med:
+                continue
+            r = v / med
+            rasio.append(r)
+            alasan.append(f"{metrik} {v:.1f} vs median {asal} {med:.1f} ({r:.2f}x)")
+        if f.get("Laporan") and f["Laporan"] != MATA_UANG:
+            alasan.append(f"Laporan keuangannya dalam {f['Laporan']}, jadi P/S dan PBV dari Yahoo gak dipakai (sering salah konversi)")
+        if "P/S" in dipakai:
+            alasan.append("PER kosong, minus, atau di bawah " + f"{VAL_PER_MIN:g}" +
+                          " (laba belum positif atau laba sekali dapat), jadi pakai P/S = harga banding penjualan")
+        arah_sektor = arah_analis = None
+        if rasio:
+            g = float(np.exp(np.mean(np.log(rasio))))
+            arah_sektor = 1 if g < VAL_MURAH else -1 if g > VAL_MAHAL else 0
+            alasan.insert(0, "Dibanding pembanding: " + {1: "lebih murah", 0: "sekitar rata-rata",
+                                                          -1: "lebih mahal"}[arah_sektor] + f" ({g:.2f}x)")
+        t, n = f.get("Target"), f.get("Analis")
+        naik = naik_analis(d)
+        if naik is not None and rata_naik is not None:
+            arah_analis = (1 if naik >= rata_naik + VAL_ANALIS_SELISIH else
+                           -1 if naik <= rata_naik - VAL_ANALIS_SELISIH else 0)
+            alasan.append(f"Target rata-rata {n:.0f} analis {rp(t)} ({naik * 100:+.0f}% dari harga sekarang, "
+                          f"rata-rata semua saham di daftar {rata_naik * 100:+.0f}%)")
+        elif t and n and n >= VAL_ANALIS_MIN:
+            alasan.append(f"Target analis {rp(t)} ({(t / d['harga'] - 1) * 100:+.0f}%) kemungkinan basi, "
+                          "harga udah jauh berubah. Gak dipakai")
+        elif t and n:
+            alasan.append(f"Target analis gak dipakai, cuma {n:.0f} analis")
+        arah = [x for x in (arah_sektor, arah_analis) if x is not None]
+        if not arah:
+            label_val = ""
+        elif 1 in arah and -1 in arah:
+            label_val = "campur"
+        else:
+            label_val = "murah" if sum(arah) > 0 else "mahal" if sum(arah) < 0 else "wajar"
+        d["val"] = {"label": label_val, "alasan": alasan}
+
 def label(skor):
     if skor >= 70: return LABEL[0]
     if skor >= 55: return LABEL[1]
@@ -356,6 +454,7 @@ def proses(kode, ihsg):
     if d["rekom"] == LABEL[0] and m["tingkat"] == "gagal":
         d["rekom"] = LABEL[1]
     d["lot"] = hitung_lot(d["masuk"], d["stop"])
+    d["spek"] = harga < SPEK_HARGA
     return d
 
 def cari_perubahan(hasil, pembanding):
@@ -498,8 +597,14 @@ def blok_detail(d, ihsg):
     wadah_macd = f"<div id='m-{d['kode']}'></div>" if d["pakai_macd"] else ""
     baris_macd = "<li>" + teks_macd_panjang(d["macd"]) + "</li>" if d["pakai_macd"] else ""
     strategi = tabel_strategi(m)
+    baris_spek = ""
+    if d["spek"]:
+        rugi = ", labanya belum positif" if not (f["PER"] and f["PER"] > 0) else ""
+        baris_spek = (f"<p class='peringatan'>⚠️ <b>Spekulatif</b>: harga di bawah ${SPEK_HARGA}{rugi}. "
+                      "Saham kayak gini biasanya geraknya liar dan gampang kena berita. Pakai modal kecil.</p>")
     return f"""<details class="blok" id="{d['kode']}">
-<summary><b>{d['kode']}</b> {e(f['nama'])} · {d['rekom']} · skor {d['akhir']:.0f}</summary>
+<summary><b>{d['kode']}</b> {e(f['nama'])} · {d['rekom']} · skor {d['akhir']:.0f}{' · ⚠️ Spekulatif' if d['spek'] else ''}</summary>
+{baris_spek}
 <div id="g-{d['kode']}"></div>
 {wadah_macd}
 <button class="tv" type="button" data-kode="{d['kode']}">Tampilkan grafik TradingView</button><div></div>
@@ -529,6 +634,8 @@ def blok_detail(d, ihsg):
 <li>PER {fmt(f['PER'])} · PBV {fmt(f['PBV'])} · ROE {fmt(f['ROE'], True)}</li>
 <li>Utang banding modal (DER) {fmt_der(f['DER'])} · Dividen setahun terakhir {fmt(f['Dividen'], True)}{' ⚠️ <small>tinggi, bisa jadi dividen sekali bayar. Cek riwayatnya</small>' if f['Dividen'] and f['Dividen'] > DIV_CURIGA else ''} · Pertumbuhan laba {fmt(f['Growth'], True)}</li>
 </ul>
+<p><b>Valuasi: {TEKS_VALUASI[d['val']['label']]}</b> <small>(catatan aja, gak ngubah skor)</small></p>
+<ul>{''.join('<li>' + e(x) + '</li>' for x in d['val']['alasan']) or '<li>Data PER, PBV, P/S, dan target analis kosong</li>'}</ul>
 </details>"""
 
 CSS = """
@@ -638,6 +745,8 @@ function saring(){
   var pot=parseFloat(ambilNilai('f-potensi').replace(',','.'))||0;
   var lulus=document.getElementById('f-lulus').checked, kebeli=document.getElementById('f-lot').checked;
   var rrOk=document.getElementById('f-rr').checked;
+  var val=ambilNilai('f-valuasi');
+  var spek=document.getElementById('f-spek').checked;
   var tampil={}, n=0, semua=0;
   document.querySelectorAll('tr.baris').forEach(function(tr){
     semua++;
@@ -645,7 +754,7 @@ function saring(){
     var okMacd=!macd||(macd.indexOf('baru')===0?d.macd===macd:d.macd.indexOf(macd)>=0);
     var ok=(cari.length===0||cari.some(function(k){return d.kode.indexOf(k)>=0;}))
       &&(!rekom||d.rekom===rekom)&&(!sinyal||d.sinyal===sinyal)&&(!sektor||d.sektor===sektor)&&okMacd
-      &&(!area||d.area===area)&&(!rrOk||parseFloat(d.rr)>=RR_MIN_NILAI)
+      &&(!area||d.area===area)&&(!val||d.valuasi===val)&&(!spek||d.spek!=='1')&&(!rrOk||parseFloat(d.rr)>=RR_MIN_NILAI)
       &&parseFloat(d.skor)>=skor&&parseFloat(d.potensi)>=pot&&(!lulus||d.lulus==='1')&&(!kebeli||lot>=1);
     tr.style.display=ok?'':'none'; tampil[d.kode]=ok; if(ok){n++;}
   });
@@ -653,11 +762,11 @@ function saring(){
   document.getElementById('f-jumlah').textContent='Menampilkan '+n+' dari '+semua+' saham';
 }
 ['f-cari','f-skor','f-potensi'].forEach(function(id){document.getElementById(id).addEventListener('input',saring);});
-['f-rekom','f-sinyal','f-sektor','f-macd','f-area','f-lulus','f-lot','f-rr'].forEach(function(id){document.getElementById(id).addEventListener('change',saring);});
+['f-rekom','f-sinyal','f-sektor','f-macd','f-area','f-valuasi','f-lulus','f-lot','f-rr','f-spek'].forEach(function(id){document.getElementById(id).addEventListener('change',saring);});
 document.getElementById('f-reset').addEventListener('click',function(){
-  ['f-cari','f-rekom','f-sinyal','f-sektor','f-macd','f-area'].forEach(function(id){document.getElementById(id).value='';});
+  ['f-cari','f-rekom','f-sinyal','f-sektor','f-macd','f-area','f-valuasi'].forEach(function(id){document.getElementById(id).value='';});
   document.getElementById('f-skor').value='0'; document.getElementById('f-potensi').value='0';
-  ['f-lulus','f-lot','f-rr'].forEach(function(id){document.getElementById(id).checked=false;});
+  ['f-lulus','f-lot','f-rr','f-spek'].forEach(function(id){document.getElementById(id).checked=false;});
   saring();
 });
 
@@ -725,6 +834,10 @@ def bikin_filter(hasil):
             "<option value='baru-naik'>MACD baru naik</option><option value='turun'>MACD turun</option>"
             "<option value='baru-turun'>MACD baru turun</option></select>"
             f"<select id='f-sektor'><option value=''>Semua sektor</option>{pilihan_sektor}</select>"
+            "<select id='f-valuasi'><option value=''>Semua valuasi</option><option value='murah'>Murah</option>"
+            "<option value='wajar'>Wajar</option><option value='mahal'>Mahal</option><option value='campur'>Campur</option>"
+            "</select>"
+            "<label><input type='checkbox' id='f-spek'> Sembunyikan spekulatif</label>"
             "<label>Skor minimal <input id='f-skor' type='text' inputmode='numeric' value='0'></label>"
             "<label>Potensi minimal % <input id='f-potensi' type='text' inputmode='decimal' value='0'></label>"
             "<label><input type='checkbox' id='f-lulus'> Cuma yang lulus ujian</label>"
@@ -776,6 +889,8 @@ def bikin_halaman(hasil, perubahan, tgl_pembanding, ihsg, gagal, tanggal_data):
                      f"Stop loss {rp(d['stop'])}<br>Target {rp(d['target'])} (+{d['potensi'] * 100:.1f}%)<br>"
                      f"{tanda}Untung banding rugi {d['rr']:.1f} : 1<br>"
                      f"Suara strategi {d['m']['jumlah_beli']}/{d['m']['jumlah']} beli<br>"
+                     f"Valuasi {TEKS_VALUASI[d['val']['label']]}<br>"
+                     f"{'⚠️ Spekulatif<br>' if d['spek'] else ''}"
                      f"Maks <b><span {data_lot(d)}>{d['lot']}</span> saham</b>{macd_kartu}</div>")
         b.append("</div>")
     else:
@@ -798,9 +913,16 @@ def bikin_halaman(hasil, perubahan, tgl_pembanding, ihsg, gagal, tanggal_data):
     b.append(bikin_filter(hasil))
     b.append(f"<p class='info'>Klik judul kolom buat ngurutin. U:R = untung banding rugi. Potensi = % kenaikan dari harga masuk (batas atas area beli, atau harga sekarang kalau sudah di bawahnya) ke target. Ujian = strategi gabungan dites di 30% data terakhir: LULUS kalau untung dan Sharpe positif, LULUS TIPIS kalau hasilnya kurang dari separuh beli-diamkan, GAGAL kalau rugi atau Sharpe tidak positif. Sinyal = arah suara gabungan dan berapa strategi yang lagi beli. "
              f"Kolom MACD cuma keisi buat saham dengan skor di atas {MACD_MIN_SKOR}.</p>")
+    b.append(f"<p class='info'>Valuasi = catatan aja, gak ngubah skor. PER (atau P/S kalau masih rugi) dan PBV "
+             f"dibanding median {'saham satu sektor' if True else 'saham satu kelompok'} di daftar: di bawah {VAL_MURAH:g}x = murah, "
+             f"di atas {VAL_MAHAL:g}x = mahal. Ditambah target rata-rata analis Yahoo (kalau minimal {VAL_ANALIS_MIN} analis), "
+             f"dibanding rata-rata semua saham di daftar karena target analis sering telat ngikutin harga: "
+             f"{VAL_ANALIS_SELISIH * 100:.0f} poin % di atas rata-rata = murah, {VAL_ANALIS_SELISIH * 100:.0f} poin di bawahnya = mahal. "
+             f"Target lebih dari +{VAL_ANALIS_BASI * 100:.0f}% dianggap basi. Campur = dua cara itu bertentangan. "
+             "Murah belum tentu bagus: bisa jadi murah karena bisnisnya lagi bermasalah.</p>")
     b.append("<div class='geser'><button id='tombol-kolom' type='button'>➕ Tampilkan kolom lengkap (volume, MACD, sektor)</button><table id='tabel-peringkat' class='ringkas'><tr><th>Kode</th><th>Harga</th><th>Skor</th>"
              "<th>Rekomendasi</th><th>Sinyal</th><th>Area beli</th><th>Stop loss</th><th>Target</th><th>Potensi</th><th>U:R</th>"
-             "<th>Maks saham</th><th class='ekstra'>Volume</th><th class='ekstra'>MACD</th><th class='ekstra'>Sektor</th></tr>")
+             "<th>Maks saham</th><th class='ekstra'>Volume</th><th class='ekstra'>MACD</th><th class='ekstra'>Sektor</th><th>Valuasi</th></tr>")
     ikon_area = {"di": "✅ ", "dekat": "🟡 ", "jauh": "⏳ ", "": ""}
     for d in hasil:
         sinyal = "Beli" if d["posisi"] == 1 else "Jual"
@@ -808,16 +930,19 @@ def bikin_halaman(hasil, perubahan, tgl_pembanding, ihsg, gagal, tanggal_data):
         sektor = e(d["f"]["sektor"])
         kode_macd = d["macd"]["status"] if d["pakai_macd"] else ""
         teks_macd = TEKS_MACD[kode_macd] if kode_macd else "-"
+        ikon_spek = " <small title='Spekulatif'>⚠️</small>" if d["spek"] else ""
         b.append(f"<tr class='baris' data-kode='{d['kode']}' data-skor='{d['akhir']:.0f}' data-rekom='{e(d['rekom'])}' "
                  f"data-sinyal='{sinyal}' data-lulus='{lulus}' data-sektor='{sektor}' data-macd='{kode_macd}' "
-                 f"data-area='{d['posisi_area']}' data-rr='{d['rr']:.2f}' data-potensi='{d['potensi'] * 100:.2f}'>"
-                 f"<td><a href='#{d['kode']}'><b>{d['kode']}</b></a></td><td>{angka(d['harga'])}</td>"
+                 f"data-area='{d['posisi_area']}' data-rr='{d['rr']:.2f}' data-potensi='{d['potensi'] * 100:.2f}' "
+                 f"data-valuasi='{d['val']['label']}' data-spek='{int(d['spek'])}'>"
+                 f"<td><a href='#{d['kode']}'><b>{d['kode']}</b></a>{ikon_spek}</td><td>{angka(d['harga'])}</td>"
                  f"<td>{d['akhir']:.0f}</td><td>{d['rekom']}</td>"
                  f"<td title='{d['m']['jumlah_beli']} dari {d['m']['jumlah']} strategi lagi beli. Sinyal akhir ditentukan suara berbobot.'>{sinyal} <small>{d['m']['jumlah_beli']}/{d['m']['jumlah']}</small></td>"
                  f"<td>{ikon_area[d['posisi_area']]}{teks_area_beli(d)}</td>"
                  f"<td>{angka(d['stop'])}</td><td>{angka(d['target'])}</td><td data-v='{d['potensi'] * 100:.2f}'>+{d['potensi'] * 100:.1f}%</td><td>{d['rr']:.1f}</td>"
                  f"<td {data_lot(d)}>{d['lot']}</td><td class='ekstra'>{d['rasio']:.1f}x</td>"
-                 f"<td class='ekstra'>{teks_macd}</td><td class='ekstra'>{sektor}</td></tr>")
+                 f"<td class='ekstra'>{teks_macd}</td><td class='ekstra'>{sektor}</td>"
+                 f"<td>{TEKS_VALUASI[d['val']['label']]}</td></tr>")
     b.append("</table></div>")
 
     # --- Detail ---
@@ -858,6 +983,7 @@ def utama():
         print("Semua saham gagal diambil. Halaman lama dibiarkan.")
         sys.exit(1)
     hasil.sort(key=lambda d: d["akhir"], reverse=True)
+    nilai_valuasi(hasil, lambda d: d["f"]["sektor"], lambda d: "sektor " + d["f"]["sektor"])
     tanggal_data = max(d["df"].index[-1] for d in hasil).strftime("%d %b %Y")
 
     lama = {}
@@ -877,7 +1003,8 @@ def utama():
         fh.write(bikin_halaman(hasil, perubahan, tgl_pembanding, ihsg, gagal, tanggal_data))
     sekarang = {d["kode"]: {"rekom": d["rekom"], "posisi": d["posisi"], "skor": round(d["akhir"]),
                             "stop": d["stop"], "target": d["target"],
-                            "masuk": d["masuk"] if d["demand"] else None, "area": d["posisi_area"]}
+                            "masuk": d["masuk"] if d["demand"] else None, "area": d["posisi_area"],
+                            "valuasi": d["val"]["label"], "spek": d["spek"]}
                 for d in hasil}
     with open("docs/data.json", "w", encoding="utf-8") as fh:
         json.dump({"tanggal": tanggal_data, "saham": sekarang,
